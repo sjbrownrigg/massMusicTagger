@@ -795,7 +795,9 @@ def _bundled_sample(name: str = 'config_sample.yaml') -> str:
 
 
 def _get_source_dirs(cfg, sourcedir_arg: str | None, force: bool = False,
-                     dry_run: bool = False) -> tuple[list[str], int]:
+                     dry_run: bool = False,
+                     skip: frozenset[str] | set[str] = frozenset()
+                     ) -> tuple[list[str], int]:
     """Return (dirs_to_process, n_ignored, origins).
 
     dirs_to_process — flat list of audio directories to tag.
@@ -805,6 +807,10 @@ def _get_source_dirs(cfg, sourcedir_arg: str | None, force: bool = False,
                       archive or delete; the key is where its audio now is.
                       Empty when nothing needed preparing, or when preparation
                       wrote in place.
+    skip            — origin directories to leave alone: not prepared, not
+                      returned. Watch mode passes the albums it has already
+                      handled, so a failed one is not converted or split
+                      again on every poll.
     n_ignored       — count of directories that already have a done file and
                       were silently excluded before reaching the processor.
                       Directories that DO reach the processor but are skipped
@@ -872,6 +878,9 @@ def _get_source_dirs(cfg, sourcedir_arg: str | None, force: bool = False,
     # conversion failure, not as 'no audio source directories found'.
     id_dir_set = set(id_dirs)
     scanned, prep_tasks = fu.scan(source_dir)
+    if skip:
+        prep_tasks = [t for t in prep_tasks if t.dirpath.rstrip('/') not in skip]
+        scanned = [d for d in scanned if d.rstrip('/') not in skip]
     origins: dict[str, str] = {}
     if prep_tasks:
         from massmusictagger.processor import _stage_root
@@ -1153,6 +1162,24 @@ def _main(argv: list[str] | None = None) -> None:
                               origins=origins)
 
 
+def _unseen(source_dirs, origins, seen) -> list[tuple[str, str]]:
+    """Pick the albums not handled yet, as (audio_dir, identity) pairs.
+
+    An album is identified by where it came from, not where its audio is. A
+    prepared album (M4A converted, CUE split) is tagged from a fresh randomly
+    named staging directory each time it is scanned, so keying on that path
+    made every album that needed preparing look new on every poll: one that
+    failed to match was converted, searched for and failed again every 75
+    seconds, indefinitely, spending Discogs API calls each time.
+    """
+    out = []
+    for d in source_dirs:
+        ident = origins.get(d, d).rstrip('/')
+        if ident not in seen:
+            out.append((d, ident))
+    return out
+
+
 def _watch_mode(opts, cfg, processor) -> None:
     """Daemon mode: poll for new albums in source_dir and process them."""
     from watchdog.observers.polling import PollingObserver
@@ -1179,14 +1206,16 @@ def _watch_mode(opts, cfg, processor) -> None:
 
     try:
         while True:
-            source_dirs, n_ignored, origins = _get_source_dirs(cfg, source_root)
-            new_dirs = [d for d in source_dirs if d not in processed]
+            source_dirs, n_ignored, origins = _get_source_dirs(
+                cfg, source_root, skip=processed)
+            pending = _unseen(source_dirs, origins, processed)
+            new_dirs = [d for d, _ in pending]
             if new_dirs:
                 logger.info('Found %d new director%s to process',
                             len(new_dirs), 'y' if len(new_dirs) == 1 else 'ies')
                 processor.process_all(new_dirs, n_ignored=n_ignored,
                                       origins=origins)
-                processed.update(new_dirs)
+                processed.update(ident for _, ident in pending)
             time.sleep(poll_interval)
     except KeyboardInterrupt:
         logger.info('Watch mode stopped')
