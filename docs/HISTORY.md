@@ -2,6 +2,25 @@
 
 ---
 
+## Version 3.23.2 (2026-12-15)
+
+### Fixed
+
+**Watch mode retried an album that needed preparing, forever.** An album with
+`.m4a` files to convert or a CUE sheet to split is tagged from a staging
+directory, and every scan made a new one with a random name. Watch mode
+remembered what it had handled by that path, so a release that failed to match
+-- an incomplete one, say -- looked new on every poll: it was converted again,
+searched for again and failed again about every 75 seconds. Observed on
+*Diorama - Tiny Missing Fragments* (8 of 12 tracks): 25 passes in 40 minutes,
+each spending Discogs API calls, which are rate limited.
+
+An album is now identified by its origin -- the directory you put it in -- and
+an origin already handled is neither prepared nor tagged again until the
+process restarts. Albums that needed no preparation were never affected.
+
+---
+
 ## Version 3.23.1 (2026-10-26)
 
 ### Fixed
