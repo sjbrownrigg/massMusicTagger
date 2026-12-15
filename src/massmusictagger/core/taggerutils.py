@@ -1159,6 +1159,57 @@ class TaggerUtils(object):
                 return True
         return False
 
+    def _flatten_disc_dirs(self, sourcedir, dir_list, extra_dirs):
+        """Read every disc folder as one sequence, if the totals say it is.
+
+        Returns {discnumber: [paths]} spreading the audio over the release's
+        discs in order, or {} when the audio does not add up to the release's
+        track total -- in which case the caller keeps the old behaviour and
+        skips the surplus folders.
+
+        Only the count is evidence here, so this is the last resort: layout is
+        weighed when candidates are ranked (_candidate_score), and a release
+        that has the right discs outranks one that has not. This is reached
+        only for the release that was chosen anyway. The tracks are tagged with
+        a comment saying the folders were flattened, so it is visible later.
+        """
+        discs = self.album.discs
+        total_tracks = sum(len(d.tracks) for d in discs)
+        audio_dirs = [d for d in dir_list
+                      if os.path.isdir(os.path.join(sourcedir, d))
+                      and self._directory_has_audio_files(os.path.join(sourcedir, d))]
+        files = []
+        counts = []
+        for d in audio_dirs:
+            names = os.listdir(os.path.join(sourcedir, d))
+            names.sort(key=natural_sort_key)
+            self._directory_prune_unwanted(names)
+            audio = [os.path.join(d, n) for n in names
+                     if n.lower().endswith(self.FILE_TYPE)]
+            files.extend(audio)
+            counts.append(len(audio))
+        if len(files) != total_tracks:
+            return {}
+
+        out = {}
+        idx = 0
+        for disc in discs:
+            n = len(disc.tracks)
+            out[disc.discnumber] = [resolve_path(os.path.join(sourcedir, f))
+                                    for f in files[idx:idx + n]]
+            idx += n
+            disc.sourcedir = None
+
+        note = ('MMT: this release lists %d track(s) on %d disc(s), but the files '
+                'came in %d disc folders (%s). The folders were read in order as '
+                'one sequence, so disc numbers and track numbers follow the '
+                'release, not the original folders.'
+                % (total_tracks, len(discs), len(audio_dirs),
+                   ' + '.join(str(c) for c in counts)))
+        logger.warning('%s', note)
+        self.album.notes = '\r\n'.join(filter(None, [self.album.notes, note]))
+        return out
+
     def _get_target_list(self):
         """
             fetches a list of files with the defined file_type
@@ -1184,6 +1235,7 @@ class TaggerUtils(object):
             if self.album.has_multi_disc or self._audio_files_in_subdirs(dir_list) is True:
                 logger.debug("multi-disc layout detected in %s", sourcedir)
                 dirno = 0
+                extra_dirs = []
                 for y in dir_list:
                     if os.path.isdir(os.path.join(sourcedir, y)):
                         if self._directory_has_audio_files(os.path.join(sourcedir, y)):
@@ -1192,19 +1244,33 @@ class TaggerUtils(object):
                                 self.album.discs[dirno].sourcedir = y
                                 dirno = dirno + 1
                             else:
-                                logger.warning(
-                                    'Found audio directory %s but Discogs only lists %d disc(s) '
-                                    '— skipping (DVD or extra disc not in this release ID?)',
-                                    y, len(self.album.discs)
-                                )
+                                extra_dirs.append(y)
                     else:
                         self.album.copy_files.append(y)
+
+                # More disc folders than the release has discs. Usually that is
+                # a DVD or an extra disc this release does not cover, and it is
+                # skipped. But when the audio in ALL the folders adds up to
+                # exactly the release's track total, the release is the same
+                # music laid out differently -- a digital edition that lists
+                # 23 tracks on one disc, against a rip in four disc folders --
+                # and the folders are read in order as one sequence instead.
+                flat_disc_files = {}
+                if extra_dirs:
+                    flat_disc_files = self._flatten_disc_dirs(
+                        sourcedir, dir_list[:], extra_dirs)
+                    if not flat_disc_files:
+                        for y in extra_dirs:
+                            logger.warning(
+                                'Found audio directory %s but Discogs only lists %d disc(s) '
+                                '— skipping (DVD or extra disc not in this release ID?)',
+                                y, len(self.album.discs)
+                            )
 
                 # Flat multi-disc: Discogs says multiple discs but all audio files
                 # sit in one directory with no disc subdirectories.  Distribute the
                 # sorted file list across discs in order: disc 1 gets the first N
                 # files, disc 2 the next M, etc.
-                flat_disc_files = {}
                 if self.album.has_multi_disc and dirno == 0:
                     all_audio = sorted(
                         x for x in dir_list if x.lower().endswith(self.FILE_TYPE)
@@ -1264,7 +1330,9 @@ class TaggerUtils(object):
                     target_list = flat_disc_files[disc.discnumber]
                     disc_source_dir = sourcedir
                     disc.copy_files = (
-                        [x for x in dir_list if not x.lower().endswith(self.FILE_TYPE)]
+                        [x for x in dir_list
+                         if not x.lower().endswith(self.FILE_TYPE)
+                         and not os.path.isdir(os.path.join(sourcedir, x))]
                         if disc.discnumber == first_disc_no else []
                     )
                 else:
