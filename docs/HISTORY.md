@@ -2,6 +2,23 @@
 
 ---
 
+## Version 3.23.4 (2026-12-15)
+
+### Fixed
+
+**3.23.3's disc-folder flattening tagged the album and then failed to copy it.**
+The first live run (The Orb's *Adventures Beyond The Ultraworld*) matched,
+flattened and logged its note, then stopped with "Source file does not exist":
+the copy step rebuilt each source path from the disc folder, which a flattened
+disc no longer has, and looked for `01. ...flac` at the album root when it
+sat in `Disc 1/`. A flattened disc's tracks are now named relative to the
+album, so the copy finds them. The new test copies files out of the folders;
+the 3.23.3 tests stopped at the file list and could not have caught it.
+
+3.23.3 is otherwise unchanged; use 3.23.4.
+
+---
+
 ## Version 3.23.3 (2026-12-15)
 
 ### Fixed

@@ -89,6 +89,28 @@ class FlattenDiscFolders(unittest.TestCase):
         self.assertFalse([f for f in album.discs[0].copy_files
                           if f.startswith('Disc')])
 
+    def test_the_files_can_be_copied_from_their_folders(self):
+        """The first live run found every file present but unreachable: the
+        copy step looked for them at the album root."""
+        from massmusictagger.core.taggerutils import FileHandler
+        with tempfile.TemporaryDirectory() as tmp, \
+                tempfile.TemporaryDirectory() as out, \
+                patch('massmusictagger.core.taggerutils.ignored_source_dirs',
+                      return_value=set()), \
+                patch('massmusictagger.core.taggerutils.TaggerUtils.'
+                      '_set_target_discs_and_tracks'):
+            tu = _utils(tmp, {'Disc 1': 2, 'Disc 2': 3}, [5])
+            tu._get_target_list()
+            tu.album.target_dir = out
+            for i, t in enumerate(tu.album.discs[0].tracks, 1):
+                t.new_file = '%02d.flac' % i
+            tu.album.discs[0].target_dir = None
+            fh = object.__new__(FileHandler)
+            fh.album = tu.album
+            fh.copy_files()
+            self.assertEqual(sorted(os.listdir(out)),
+                             ['01.flac', '02.flac', '03.flac', '04.flac', '05.flac'])
+
     def test_a_total_that_does_not_add_up_is_still_refused(self):
         album, err = self.run_it(
             {'Disc 1': 5, 'Disc 2': 5, 'Disc 3': 7, 'Disc 4': 6}, [20])

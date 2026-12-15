@@ -1371,7 +1371,13 @@ class TaggerUtils(object):
                              disc.discnumber, len(target_list), disc_source_dir)
                 for position, filename in enumerate(target_list):
                     track = disc.tracks[position]
-                    track.orig_file = os.path.basename(filename)
+                    # A flattened disc reads files out of several folders, so its
+                    # tracks are named relative to the album, not to one disc
+                    # folder -- copy_files() joins this onto the disc's source.
+                    track.orig_file = (
+                        os.path.relpath(filename, disc_source_dir)
+                        if disc.discnumber in flat_disc_files
+                        else os.path.basename(filename))
                     track.full_path = filename
                     filetype = os.path.splitext(filename)[1]
                     disc.filetype = filetype
