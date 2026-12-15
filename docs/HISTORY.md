@@ -2,6 +2,33 @@
 
 ---
 
+## Version 3.23.3 (2026-12-15)
+
+### Fixed
+
+**A release listing fewer discs than the rip has folders failed outright.**
+The Orb's *Adventures Beyond The Ultraworld* (Deluxe) arrived as four disc
+folders of 5, 5, 7 and 6 files. The Discogs release whose track total matches
+lists all 23 tracks on one disc, so MMT tagged `Disc 1` against 23 tracks,
+skipped the other three folders and stopped with "number of audio files (5)
+does not match number of tracks (23)" -- for a release whose total was right.
+
+When the audio in all the folders adds up to exactly the release's track
+total, the folders are now read in order as one sequence and spread across the
+release's discs. Every track's comment says what was done (`5 + 5 + 7 + 6` in
+four folders, read as one sequence), and the log warns. A total that does not
+add up still skips the surplus folders, as before.
+
+This is the last resort, not a preference: disc layout is still weighed when
+candidates are ranked, so a release with the right discs outranks one without.
+Digital re-releases of physical items often list a different structure, and the
+provider's listing is taken as it stands.
+
+Also: a disc folder's name could be treated as a file to copy in the flat
+multi-disc layout; folders are now excluded.
+
+---
+
 ## Version 3.23.2 (2026-12-15)
 
 ### Fixed
