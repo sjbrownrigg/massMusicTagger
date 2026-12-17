@@ -517,7 +517,15 @@ class FileUtils(object):
                         '--dry-run to see the real result.',
                         _fssafe(os.path.basename(task.dirpath.rstrip('/'))))
                 continue
-            outdir = self._prep_outdir(task, staging_root)
+            try:
+                outdir = self._prep_outdir(task, staging_root)
+            except OSError as exc:
+                # A full disk fails here, at mkdtemp. It used to escape and
+                # kill the watcher, which then restarted and swept up.
+                logger.error('Could not make a staging directory for %s: %s',
+                             _fssafe(task.dirpath), exc)
+                failed.append(task)
+                continue
             try:
                 if task.kind == 'cue':
                     ok = self._processCueFiles(task.dirpath, list(task.files),
@@ -529,17 +537,38 @@ class FileUtils(object):
             except Exception as exc:
                 logger.error('Failed preparing %s in %s: %s',
                              what, _fssafe(task.dirpath), exc)
+                self._discard_prep_outdir(outdir, task.dirpath)
                 failed.append(task)
                 continue
-            if ok:
-                self._copy_prep_sidecars(task.dirpath, outdir)
-            # Record where the audio ended up. The caller needs both: the
-            # origin to archive, and this to read from.
-            (prepared if ok else failed).append(task._replace(outdir=outdir))
             if not ok:
                 logger.error('Could not prepare %s in %s', what,
                              _fssafe(task.dirpath))
+                self._discard_prep_outdir(outdir, task.dirpath)
+                failed.append(task)
+                continue
+            self._copy_prep_sidecars(task.dirpath, outdir)
+            # Record where the audio ended up. The caller needs both: the
+            # origin to archive, and this to read from.
+            prepared.append(task._replace(outdir=outdir))
         return prepared, failed
+
+    @staticmethod
+    def _discard_prep_outdir(outdir, origin):
+        """Delete the staging directory of a preparation that failed.
+
+        A failed task never reaches the processor, whose ``finally`` is what
+        normally removes a prepared album's directory, so nothing else will.
+        Left alone, each attempt kept a decoded copy of the album (hundreds of
+        MB for a disc image), and watch mode retried every poll: staging
+        filled the disk until mkdtemp itself failed. Only a directory under
+        our own prefix, and never the source itself.
+        """
+        from massmusictagger.processor import _PREP_PREFIX
+        if (outdir
+                and os.path.abspath(outdir) != os.path.abspath(origin)
+                and os.path.basename(outdir.rstrip('/\\')).startswith(_PREP_PREFIX)
+                and os.path.isdir(outdir)):
+            shutil.rmtree(outdir, ignore_errors=True)
 
     def get_audio_dirs(self, start_dir):
         """scan() then prepare(), which is what this used to be in one pass.
@@ -659,6 +688,19 @@ class FileUtils(object):
 
         return converted_any
 
+    @staticmethod
+    def _cue_track_filename(cue, number):
+        """The name a split track gets: ``NN.flac``, or ``D-NN.flac`` when the
+        album is several CUE sheets (one per disc).
+
+        One place, because the writer and the reader must agree. The
+        single-track branch of _splitCueFile used to hard-code ``01.flac``
+        while _tagFiles looked for ``1-01.flac``, so a multi-disc album with a
+        one-track sheet (a whole disc as a single image) failed every time.
+        """
+        prefix = cue.discnumber + '-' if cue.discnumber is not None else ''
+        return prefix + str(number).zfill(2) + '.flac'
+
     def _tagFiles(self, cue, outdir=None):
         """ Tags files with the metadata present in cue file
 
@@ -670,7 +712,7 @@ class FileUtils(object):
             file_path = os.path.join(file_path, 'cd' + str(cue.discnumber))
         for track in cue.tracks:
             if track.number is not None:
-                src_file_name = cue.discnumber + '-' + str(track.number).zfill(2)+'.flac' if cue.discnumber is not None else str(track.number).zfill(2)+'.flac'
+                src_file_name = self._cue_track_filename(cue, track.number)
                 audio = FLAC(os.path.join(file_path, src_file_name))
                 if track.title is not None:
                     audio["title"] = track.title
@@ -748,7 +790,9 @@ class FileUtils(object):
             # name so that tagging and cleanup can proceed normally.
             logger.info('Single-track CUE — skipping split, copying source directly')
             src = str(cue.image_file_name)
-            out = os.path.join(destination, '01.flac')
+            out = os.path.join(destination, self._cue_track_filename(
+                cue, next(t.number for t in cue.tracks
+                          if t.number is not None)))
             if src.lower().endswith('.flac'):
                 shutil.copy2(src, out)
             else:

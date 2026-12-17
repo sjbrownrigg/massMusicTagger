@@ -796,7 +796,8 @@ def _bundled_sample(name: str = 'config_sample.yaml') -> str:
 
 def _get_source_dirs(cfg, sourcedir_arg: str | None, force: bool = False,
                      dry_run: bool = False,
-                     skip: frozenset[str] | set[str] = frozenset()
+                     skip: frozenset[str] | set[str] = frozenset(),
+                     failed_prep: set[str] | None = None
                      ) -> tuple[list[str], int]:
     """Return (dirs_to_process, n_ignored, origins).
 
@@ -904,6 +905,8 @@ def _get_source_dirs(cfg, sourcedir_arg: str | None, force: bool = False,
                          'will not be tagged', len(failed),
                          'y' if len(failed) == 1 else 'ies')
             unprepared = {t.dirpath.rstrip('/') for t in failed}
+            if failed_prep is not None:
+                failed_prep.update(unprepared)
             scanned = [d for d in scanned
                        if d.rstrip('/') not in unprepared]
     all_audio = [d.rstrip('/') for d in scanned]
@@ -1180,6 +1183,67 @@ def _unseen(source_dirs, origins, seen) -> list[tuple[str, str]]:
     return out
 
 
+#: How long watch mode leaves an album alone after it could not be prepared,
+#: unless the album's folder changes first. Preparation is the expensive step
+#: (a disc image is decoded or copied, hundreds of MB), and a failure that
+#: repeats every poll is the same failure: retrying every 75 seconds for a day
+#: and a half is what filled a disk.
+PREP_RETRY_SECONDS = 6 * 3600
+
+
+def _dir_signature(path: str) -> tuple:
+    """What the files directly in *path* look like: name, size, mtime.
+
+    Cheap (one listing, no recursion) and changes whenever someone replaces,
+    adds or removes a file, which is when a retry is worth making.
+    """
+    sig = []
+    try:
+        with os.scandir(path) as it:
+            for e in it:
+                try:
+                    st = e.stat()
+                except OSError:
+                    continue
+                sig.append((e.name, st.st_size, st.st_mtime_ns))
+    except OSError:
+        return ()
+    return tuple(sorted(sig))
+
+
+class _PrepRetry:
+    """Albums watch mode could not prepare, and when to look at them again.
+
+    An album that failed is skipped until its folder changes or
+    PREP_RETRY_SECONDS have passed, whichever comes first.
+    """
+
+    def __init__(self, retry_seconds: int = PREP_RETRY_SECONDS):
+        self.retry_seconds = retry_seconds
+        self._failed: dict[str, tuple[tuple, float]] = {}
+
+    def skip(self, now: float) -> set[str]:
+        """Origins to leave alone this poll."""
+        out = set()
+        for origin, (sig, retry_at) in list(self._failed.items()):
+            if now < retry_at and _dir_signature(origin) == sig:
+                out.add(origin)
+            else:
+                del self._failed[origin]
+        return out
+
+    def record(self, failed: set[str], now: float) -> list[str]:
+        """Remember this poll's failures. Returns the newly failed ones, so
+        the first failure is reported and the quiet ones are not."""
+        new = []
+        for origin in failed:
+            if origin not in self._failed:
+                new.append(origin)
+            self._failed[origin] = (_dir_signature(origin),
+                                    now + self.retry_seconds)
+        return sorted(new)
+
+
 def _watch_mode(opts, cfg, processor) -> None:
     """Daemon mode: poll for new albums in source_dir and process them."""
     from watchdog.observers.polling import PollingObserver
@@ -1194,6 +1258,7 @@ def _watch_mode(opts, cfg, processor) -> None:
     poll_interval = int(cfg.get('common', 'watch_poll_interval') or 30)
 
     processed: set[str] = set()
+    prep_retry = _PrepRetry()
 
     class _Handler(FileSystemEventHandler):
         def on_created(self, event):
@@ -1206,8 +1271,15 @@ def _watch_mode(opts, cfg, processor) -> None:
 
     try:
         while True:
+            failed_prep: set[str] = set()
             source_dirs, n_ignored, origins = _get_source_dirs(
-                cfg, source_root, skip=processed)
+                cfg, source_root,
+                skip=processed | prep_retry.skip(time.monotonic()),
+                failed_prep=failed_prep)
+            for origin in prep_retry.record(failed_prep, time.monotonic()):
+                logger.warning(
+                    'Not retrying %s for %d hours unless its folder changes',
+                    origin, prep_retry.retry_seconds // 3600)
             pending = _unseen(source_dirs, origins, processed)
             new_dirs = [d for d, _ in pending]
             if new_dirs:

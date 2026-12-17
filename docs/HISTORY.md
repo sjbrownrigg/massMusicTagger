@@ -2,6 +2,37 @@
 
 ---
 
+## Version 3.23.5 (2026-12-17)
+
+### Fixed
+
+**A failing CUE album filled the disk.** Two multi-disc albums (Edward
+Ka-Spel's *The Textures Of Illumina* and *Devascapes*) failed to prepare and
+were retried on every poll, about every 50 seconds, for a day and a half. Three
+faults combined:
+
+- **The failure.** A multi-disc set names its split tracks `1-01.flac`,
+  `2-01.flac`; the one-track shortcut for a sheet that holds a whole disc
+  always wrote `01.flac`, so the tagging step failed with "No such file"
+  (`cd2/2-01.flac`). The writer and the reader now share one naming function.
+  It was the conversion that failed, before any search or match.
+- **The leak.** A preparation that failed kept its `mmt-prep-*` staging
+  directory, a full decoded copy of the album, because only albums that reach
+  the processor have theirs removed. Each retry added hundreds of MB. A failed
+  preparation now removes its own directory (only one under mmt's own prefix,
+  and never the source).
+- **The retry.** Watch mode now leaves an album that could not be prepared
+  alone until its folder changes or six hours have passed, and says so once.
+  It used to try again on every poll.
+
+Staging filled the disk until `mkdtemp` itself failed, which also killed the
+watcher (it restarted and swept up, so the disk looked fine afterwards); any
+other service on the same disk (a Minecraft server here) got "No space left on
+device" every few hours in between. A full disk at that point is now an
+ordinary failed album, not a crash.
+
+---
+
 ## Version 3.23.4 (2026-12-15)
 
 ### Fixed
